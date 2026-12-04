@@ -71,8 +71,25 @@
     return c;
   }
 
+  function makeDot(rgb, size) {
+    var c = document.createElement('canvas');
+    c.width = c.height = size;
+    var g = c.getContext('2d');
+    var r = size / 2;
+    var grd = g.createRadialGradient(r, r, 0, r, r, r);
+    grd.addColorStop(0, 'rgba(' + rgb + ',1)');
+    grd.addColorStop(0.62, 'rgba(' + rgb + ',0.95)');
+    grd.addColorStop(0.86, 'rgba(' + rgb + ',0.35)');
+    grd.addColorStop(1, 'rgba(' + rgb + ',0)');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, size, size);
+    return c;
+  }
+
   var SPR = {
     dot:  makeGlow('234,242,255', 32),
+    px:   makeDot('234,242,255', 24),
+    pxGold: makeDot('255,246,224', 24),
     ice:  makeGlow('196,219,255', 32),
     gold: makeGlow('245,199,106', 48),
     white: makeGlow('255,255,255', 96),
@@ -101,7 +118,10 @@
 
   var staticCanvas = null;
   var auroraCanvas = null, auroraCtx = null;
-  var treeSprite = null, treeSpriteMeta = null;
+  var cloud = [], cloudBody = null;
+  var gpos = null;
+  var spin = 0;
+  var ROT = { start: 11.3, ramp: 2.2, speed: 0.60 };
 
   var snow = [];
   var parts = [];
@@ -232,83 +252,95 @@
     g.fillRect(0, 0, W, H);
   }
 
-  /* ---------------- dense tree sprite ---------------- */
-  function buildTreeSprite() {
-    var S = 2;
-    var margin = 8;
-    var sw = Math.ceil(treeR * 2.5 * S);
-    var sh = Math.ceil((treeH + margin * 2) * S);
-    var baseY = sh - margin * S;
-    var apexY = baseY - treeH * S;
-
+  /* ---------------- 3D point-cloud tree ---------------- */
+  function buildTreeModel() {
+    // soft body: the cone is symmetric, so it can stay still while the tree turns
+    var bw = Math.max(2, Math.ceil(treeR * 2));
+    var bh = Math.max(2, Math.ceil(treeH));
     var c = document.createElement('canvas');
-    c.width = sw;
-    c.height = sh;
+    c.width = bw;
+    c.height = bh;
     var g = c.getContext('2d');
-    g.globalCompositeOperation = 'lighter';
-
-    // soft body so the cone reads as solid
-    var body = g.createLinearGradient(0, apexY, 0, baseY);
-    body.addColorStop(0, 'rgba(215,232,255,0.20)');
-    body.addColorStop(0.55, 'rgba(208,226,255,0.16)');
-    body.addColorStop(1, 'rgba(196,218,255,0.09)');
+    var body = g.createLinearGradient(0, 0, 0, bh);
+    body.addColorStop(0, 'rgba(224,238,255,0.40)');
+    body.addColorStop(0.55, 'rgba(214,232,255,0.32)');
+    body.addColorStop(1, 'rgba(202,224,255,0.18)');
     g.beginPath();
-    g.moveTo(sw / 2, apexY);
-    g.lineTo(sw / 2 + treeR * S * 1.0, baseY);
-    g.lineTo(sw / 2 - treeR * S * 1.0, baseY);
+    g.moveTo(bw / 2, 0);
+    g.lineTo(bw, bh);
+    g.lineTo(0, bh);
     g.closePath();
     g.fillStyle = body;
     g.fill();
+    // feather the straight silhouette edges so the cone does not read as a triangle
+    var fpad = Math.max(4, Math.round(treeR * 0.055)) + 4;
+    var c2 = document.createElement('canvas');
+    c2.width = bw + fpad * 2;
+    c2.height = bh + fpad * 2;
+    var g2 = c2.getContext('2d');
+    if ('filter' in g2) g2.filter = 'blur(' + Math.round(fpad * 0.5) + 'px)';
+    g2.drawImage(c, fpad, fpad);
+    c2.pad = fpad;
+    cloudBody = c2;
 
-    // sparkle particles
-    var N = 15000;
+    var NB = 5;
+    cloud = [];
+    for (var nb = 0; nb < NB * 2; nb++) cloud.push([]);
+    var N = clamp(Math.round((treeR * treeH) / 17), 3000, 12000);
+    var ptScale = clamp(treeH / 620, 0.78, 1.12);
     for (var i = 0; i < N; i++) {
       var u = Math.pow(Math.random(), 0.86);
-      var y = baseY - u * (baseY - apexY);
-      var r = (treeR * S) * Math.pow(1 - u, 0.95) * rand(0.94, 1.03);
+      var rr = treeR * Math.pow(1 - u, 0.95) * rand(0.94, 1.03) * Math.sqrt(Math.random());
       var a = Math.random() * TAU;
-      var rad = r * Math.pow(Math.random(), 0.5);
-      var x = sw / 2 + Math.cos(a) * rad;
-      var yy = y + Math.sin(a) * rad * 0.16;
-      var size = Math.random() < 0.87 ? rand(0.7, 1.6) : rand(1.7, 3.0);
-      var alpha = Math.random() < 0.24 ? rand(0.6, 1.0) : rand(0.16, 0.5);
-      g.fillStyle = (Math.random() < 0.22 ? 'rgba(255,248,228,' : 'rgba(232,242,255,') + alpha.toFixed(2) + ')';
-      g.beginPath();
-      g.arc(x, yy, size, 0, TAU);
-      g.fill();
+      var alpha = Math.random() < 0.24 ? rand(0.62, 1.0) : rand(0.2, 0.55);
+      var bi = Math.floor(alpha * NB);
+      if (bi > NB - 1) bi = NB - 1;
+      if (Math.random() < 0.22) bi += NB;
+      cloud[bi].push({
+        ca: Math.cos(a), sa: Math.sin(a),
+        rr: rr,
+        y: treeBaseY - treeH * u,
+        size: (Math.random() < 0.87 ? rand(1.1, 2.3) : rand(2.4, 3.9)) * ptScale
+      });
     }
-
-    // a few brighter glints
-    for (var j = 0; j < 130; j++) {
-      var u2 = Math.pow(Math.random(), 0.8);
-      var y2 = baseY - u2 * (baseY - apexY);
-      var r2 = (treeR * S) * Math.pow(1 - u2, 0.95) * Math.sqrt(Math.random());
-      var a2 = Math.random() * TAU;
-      var x2 = sw / 2 + Math.cos(a2) * r2;
-      var yy2 = y2 + Math.sin(a2) * r2 * 0.16;
-      var d2 = rand(8, 18);
-      g.globalAlpha = rand(0.35, 0.8);
-      g.drawImage(SPR.dot, x2 - d2 / 2, yy2 - d2 / 2, d2, d2);
-    }
-    g.globalAlpha = 1;
-
-    treeSprite = c;
-    treeSpriteMeta = { S: S, w: sw, h: sh, baseY: baseY, margin: margin };
   }
 
-  function drawTreeSprite(alpha) {
-    if (!treeSprite || alpha <= 0) return;
-    var m = treeSpriteMeta;
-    var w = m.w / m.S;
-    var h = m.h / m.S;
-    var dy = treeBaseY - m.baseY / m.S;
+  function drawTree(t) {
+    var k = clamp((t - T.spriteIn) / 1.5, 0, 1);
+    if (k <= 0) return;
+    var ct = Math.cos(spin), st = Math.sin(spin);
+    var invR = 1 / treeR;
+    var hd = treeR * 3.4;
+
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = alpha * 0.32;
-    var hd = treeR * 3.4;
+    ctx.globalAlpha = k * 0.30;
     ctx.drawImage(SPR.halo, cx - hd / 2, treeBaseY - treeH * 0.42 - hd / 2, hd, hd);
-    ctx.globalAlpha = alpha;
-    ctx.drawImage(treeSprite, cx - w / 2, dy, w, h);
+
+    if (cloudBody) {
+      ctx.globalAlpha = k;
+      var cp = cloudBody.pad || 0;
+      ctx.drawImage(cloudBody, cx - cloudBody.width / 2, treeBaseY - treeH - cp);
+    }
+
+    var NB = 5;
+    for (var b = 0; b < cloud.length; b++) {
+      var arr = cloud[b];
+      if (!arr.length) continue;
+      var idx = b % NB;
+      ctx.globalAlpha = k * ((idx + 0.8) / NB) * 0.95;
+      ctx.fillStyle = b < NB ? '#e7f0ff' : '#fff3d6';
+      for (var i = 0; i < arr.length; i++) {
+        var p = arr[i];
+        var X = p.rr * (p.ca * ct - p.sa * st);
+        var Z = p.rr * (p.ca * st + p.sa * ct);
+        var sc = 1 + Z * invR * 0.09;
+        var d = p.size * sc;
+        ctx.fillRect(cx + X * sc - d / 2,
+          treeBaseY - (treeBaseY - (p.y + Z * 0.16)) * sc - d / 2,
+          d, d);
+      }
+    }
     ctx.restore();
   }
 
@@ -386,12 +418,10 @@
     shimmer = [];
     for (var i = 0; i < 220; i++) {
       var u = Math.pow(Math.random(), 0.85);
-      var y = treeBaseY - treeH * u;
       var r = treeR * Math.pow(1 - u, 0.95) * Math.sqrt(Math.random());
       var a = Math.random() * TAU;
       shimmer.push({
-        x: cx + Math.cos(a) * r,
-        y: y + Math.sin(a) * r * 0.16,
+        u: u, r: r, ca: Math.cos(a), sa: Math.sin(a),
         size: rand(4, 9),
         phase: Math.random() * TAU,
         speed: rand(1.6, 3.4)
@@ -402,21 +432,17 @@
   function buildGarland() {
     garland = [];
     var turns = 11.5;
-    var perTurn = 84;
+    var perTurn = 78;
     var steps = Math.round(turns * perTurn);
-    var pts = [];
     for (var i = 0; i <= steps; i++) {
       var u = i / steps;
-      var ang = u * turns * TAU;
-      var r = treeR * Math.pow(1 - u, 0.95) * 1.04;
-      pts.push({
-        x: cx + Math.cos(ang) * r,
-        y: treeBaseY - treeH * u + Math.sin(ang) * r * 0.17,
+      garland.push({
         u: u,
-        depth: (Math.sin(ang) + 1) / 2
+        ang: u * turns * TAU,
+        r: treeR * Math.pow(1 - u, 0.95) * 1.04
       });
     }
-    garland = pts;
+    gpos = new Float32Array(garland.length * 3);
   }
 
   function buildOrnaments() {
@@ -424,24 +450,22 @@
     var i = 6;
     while (i < garland.length - 4) {
       var p = garland[i];
-      if (p.depth > 0.3) {
-        ornaments.push({
-          x: p.x,
-          y: p.y,
-          r: rand(3.6, 6.4),
-          at: T.ornamentIn + p.u * 0.9,
-          phase: Math.random() * TAU,
-          bright: 0.6 + p.depth * 0.4
-        });
-      }
-      i += Math.round(rand(20, 30));
+      ornaments.push({
+        u: p.u,
+        ang: p.ang,
+        r: p.r,
+        size: rand(3.6, 6.4),
+        at: T.ornamentIn + p.u * 0.9,
+        phase: Math.random() * TAU
+      });
+      i += Math.round(rand(18, 26));
     }
   }
 
   function buildAll() {
     layout();
     buildStatic();
-    buildTreeSprite();
+    buildTreeModel();
     buildSnow();
     buildParticles();
     buildShimmer();
@@ -488,6 +512,9 @@
 
   /* ---------------- update ---------------- */
   function update(dt, t) {
+    // slow turntable spin once the picture is built
+    spin += dt * ROT.speed * easeInOutCubic(clamp((t - ROT.start) / ROT.ramp, 0, 1));
+
     for (var i = 0; i < snow.length; i++) {
       var s = snow[i];
       s.y += s.vy * dt;
@@ -670,14 +697,21 @@
   function drawShimmer(t) {
     var k = clamp((t - T.spriteIn) / 1.6, 0, 1);
     if (k <= 0) return;
+    var ct = Math.cos(spin), st = Math.sin(spin);
+    var invR = 1 / treeR;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     for (var i = 0; i < shimmer.length; i++) {
       var s = shimmer[i];
       var tw = 0.5 + 0.5 * Math.sin(t * s.speed + s.phase);
+      var X = s.r * (s.ca * ct - s.sa * st);
+      var Z = s.r * (s.ca * st + s.sa * ct);
+      var sc = 1 + (Z * invR) * 0.09;
+      var x = cx + X * sc;
+      var y = treeBaseY - (treeBaseY - (treeBaseY - treeH * s.u + Z * 0.16)) * sc;
       ctx.globalAlpha = (0.1 + tw * 0.55) * k;
-      var d = s.size * (0.7 + tw * 0.5);
-      ctx.drawImage(SPR.dot, s.x - d / 2, s.y - d / 2, d, d);
+      var d = s.size * (0.7 + tw * 0.5) * sc;
+      ctx.drawImage(SPR.dot, x - d / 2, y - d / 2, d, d);
     }
     ctx.restore();
   }
@@ -686,59 +720,95 @@
     var prog = clamp((t - T.garlandIn) / 2.6, 0, 1);
     if (prog <= 0) return;
     var limit = Math.max(3, Math.floor(garland.length * easeOutCubic(prog)));
+    var ct = Math.cos(spin), st = Math.sin(spin);
+    var invR = 1 / treeR;
+
+    for (var i = 0; i < limit; i++) {
+      var p = garland[i];
+      var ca = Math.cos(p.ang), sa = Math.sin(p.ang);
+      var X = p.r * (ca * ct - sa * st);
+      var Z = p.r * (ca * st + sa * ct);
+      var sc = 1 + (Z * invR) * 0.09;
+      gpos[i * 3] = cx + X * sc;
+      gpos[i * 3 + 1] = treeBaseY - (treeBaseY - (treeBaseY - treeH * p.u + Z * 0.17)) * sc;
+      gpos[i * 3 + 2] = clamp(Z * invR, -1, 1) * 0.5 + 0.5;
+    }
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    // glow pass
+    // soft glow pass
     ctx.beginPath();
-    for (var i = 1; i < limit; i++) {
-      ctx.moveTo(garland[i - 1].x, garland[i - 1].y);
-      ctx.lineTo(garland[i].x, garland[i].y);
+    for (var g2 = 1; g2 < limit; g2++) {
+      ctx.moveTo(gpos[(g2 - 1) * 3], gpos[(g2 - 1) * 3 + 1]);
+      ctx.lineTo(gpos[g2 * 3], gpos[g2 * 3 + 1]);
     }
     ctx.lineWidth = 5;
     ctx.strokeStyle = 'rgba(240,190,105,0.10)';
     ctx.stroke();
 
-    // main line, brightness by depth
-    for (var j = 1; j < limit; j++) {
-      var p0 = garland[j - 1], p1 = garland[j];
-      var front = 0.32 + p1.depth * 0.68;
+    // three depth bands so the far side of the coil reads dimmer
+    var bands = [
+      { lo: -1, hi: 0.45, a: 0.22, w: 1.05 },
+      { lo: 0.45, hi: 0.78, a: 0.58, w: 1.10 },
+      { lo: 0.78, hi: 2, a: 1.0, w: 1.22 }
+    ];
+    for (var b = 0; b < bands.length; b++) {
+      var bd = bands[b];
       ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.lineWidth = 1.15;
-      ctx.strokeStyle = 'rgba(246,204,118,' + (0.72 * front).toFixed(3) + ')';
+      var seg = 0;
+      for (var j = 1; j < limit; j++) {
+        var dm = (gpos[(j - 1) * 3 + 2] + gpos[j * 3 + 2]) * 0.5;
+        if (dm < bd.lo || dm >= bd.hi) continue;
+        ctx.moveTo(gpos[(j - 1) * 3], gpos[(j - 1) * 3 + 1]);
+        ctx.lineTo(gpos[j * 3], gpos[j * 3 + 1]);
+        seg++;
+      }
+      if (!seg) continue;
+      ctx.lineWidth = bd.w * 1.9;
+      ctx.strokeStyle = 'rgba(246,204,118,' + (0.42 * bd.a).toFixed(3) + ')';
       ctx.stroke();
-      ctx.lineWidth = 0.5;
-      ctx.strokeStyle = 'rgba(255,240,205,' + (0.5 * front).toFixed(3) + ')';
+      ctx.lineWidth = bd.w * 0.85;
+      ctx.strokeStyle = 'rgba(255,238,198,' + (0.74 * bd.a).toFixed(3) + ')';
       ctx.stroke();
     }
     ctx.restore();
   }
 
   function drawOrnaments(t) {
+    var ct = Math.cos(spin), st = Math.sin(spin);
+    var invR = 1 / treeR;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     for (var i = 0; i < ornaments.length; i++) {
       var o = ornaments[i];
       if (t < o.at) continue;
       var k = clamp((t - o.at) / 0.5, 0, 1);
+      var cad = Math.cos(o.ang), sad = Math.sin(o.ang);
+      var X = o.r * (cad * ct - sad * st);
+      var Z = o.r * (cad * st + sad * ct);
+      var dz = clamp(Z * invR, -1, 1);
+      var sc = 1 + dz * 0.09;
+      var x = cx + X * sc;
+      var y = treeBaseY - (treeBaseY - (treeBaseY - treeH * o.u + Z * 0.17)) * sc;
+      var bright = 0.52 + (dz * 0.5 + 0.5) * 0.48;
       var flick = 0.75 + 0.25 * Math.sin(t * 2.2 + o.phase);
-      var d = o.r * 7 * k;
-      ctx.globalAlpha = 0.45 * flick * k * o.bright;
-      ctx.drawImage(SPR.gold, o.x - d / 2, o.y - d / 2, d, d);
-      ctx.globalAlpha = 0.95 * k * o.bright;
+      var rr = o.size * sc * (0.86 + bright * 0.2);
+
+      var d = rr * 6.4 * k;
+      ctx.globalAlpha = 0.45 * flick * k * bright;
+      ctx.drawImage(SPR.gold, x - d / 2, y - d / 2, d, d);
+      ctx.globalAlpha = 0.95 * k * (0.75 + bright * 0.25);
       ctx.fillStyle = '#f0b452';
       ctx.beginPath();
-      ctx.arc(o.x, o.y, o.r * 0.62 * k, 0, TAU);
+      ctx.arc(x, y, rr * 0.62 * k, 0, TAU);
       ctx.fill();
-      ctx.globalAlpha = 0.9 * k;
+      ctx.globalAlpha = 0.9 * k * (0.7 + bright * 0.3);
       ctx.fillStyle = '#ffe9bc';
       ctx.beginPath();
-      ctx.arc(o.x - o.r * 0.22 * k, o.y - o.r * 0.26 * k, o.r * 0.22 * k, 0, TAU);
+      ctx.arc(x - rr * 0.22 * k, y - rr * 0.26 * k, rr * 0.22 * k, 0, TAU);
       ctx.fill();
     }
     ctx.restore();
@@ -901,7 +971,7 @@
     drawSnow(0);
     drawTrails();
     drawParticles(t);
-    drawTreeSprite(clamp((t - T.spriteIn) / 1.5, 0, 1));
+    drawTree(t);
     drawShimmer(t);
     drawGarland(t);
     drawOrnaments(t);
@@ -945,6 +1015,7 @@
     startAt = performance.now() - skip * 1000;
     lastNow = performance.now();
     nextFirework = skip + 0.4;
+    spin = ROT.speed * Math.max(0, skip - ROT.start - ROT.ramp * 0.5);
   }
 
   requestAnimationFrame(frame);
