@@ -844,11 +844,12 @@
 
   function drawVersion() {
     ctx.save();
-    ctx.globalAlpha = 0.28;
+    ctx.globalAlpha = 0.22;
     ctx.fillStyle = '#9fb6d4';
     ctx.font = '12px ui-monospace,Consolas,monospace';
     ctx.textAlign = 'right';
-    ctx.fillText('christmas-tree v17.6', W - 16, H - 16);
+    ctx.textBaseline = 'top';
+    ctx.fillText('christmas-tree v17.6', W - 16, 16);
     ctx.restore();
   }
 
